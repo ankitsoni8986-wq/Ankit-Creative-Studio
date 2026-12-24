@@ -1,1 +1,518 @@
-
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Prepare project from the embedded source
+        shell: bash
+        run: |
+          set -eu
+          cat > .gitignore <<'ANKIT_SOURCE_EOF'
+          .gradle/
+          **/build/
+          local.properties
+          *.jks
+          *.keystore
+          ANKIT_SOURCE_EOF
+          mkdir -p app
+          cat > app/build.gradle <<'ANKIT_SOURCE_EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'in.ankit.creativestudio'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'in.ankit.creativestudio'
+                  minSdk 28
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          ANKIT_SOURCE_EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'ANKIT_SOURCE_EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="@string/app_name" android:icon="@drawable/app_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          ANKIT_SOURCE_EOF
+          mkdir -p app/src/main/java/in/ankit/creativestudio
+          cat > app/src/main/java/in/ankit/creativestudio/MainActivity.java <<'ANKIT_SOURCE_EOF'
+          package in.ankit.creativestudio;
+          
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.view.*;
+          import android.widget.*;
+          import java.io.*;
+          import java.text.DateFormat;
+          import java.util.Date;
+          import java.util.UUID;
+          
+          public class MainActivity extends Activity {
+              private static final int BG=0xff101b2e, PANEL=0xff1d2c44, TEXT=0xfff9f4e7, DIM=0xffb4c3d6, ACCENT=0xff68e1d2;
+              private StudioDb db; private StudioDb.User user; private LinearLayout root, content, nav;
+              private Bitmap source,preview;private ImageView image;private EditText prompt;
+              private int filter=0,rotation=0;private float exposure=0,contrast=1;
+              private File pendingExport;private boolean busy=false;private String current="create";
+              private static final int PICK=41,EXPORT=42;
+              @Override public void onCreate(Bundle b){super.onCreate(b);db=new StudioDb(this);showLogin(!db.hasOwner());}
+              private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
+              private GradientDrawable rounded(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
+              private TextView text(String s,int size,int color,boolean bold){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);if(bold)v.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);return v;}
+              private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+              private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+              private void pad(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
+              private void gap(LinearLayout p,int n){Space s=new Space(this);p.addView(s,new LinearLayout.LayoutParams(1,dp(n)));}
+              private void full(LinearLayout p,View v){p.addView(v,new LinearLayout.LayoutParams(-1,-2));}
+              private LinearLayout card(LinearLayout parent){LinearLayout c=column();c.setBackground(rounded(PANEL,18));pad(c,16);full(parent,c);gap(parent,12);return c;}
+              private Button button(String s,boolean primary,Runnable action){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextSize(15);b.setTextColor(primary?BG:TEXT);b.setBackground(rounded(primary?ACCENT:0xff334662,12));b.setMinHeight(dp(48));pad(b,10);b.setOnClickListener(v->action.run());return b;}
+              private void addButton(LinearLayout p,String s,boolean primary,Runnable action){full(p,button(s,primary,action));gap(p,8);}
+              private void message(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+              private EditText field(String hint,boolean password){EditText e=new EditText(this);e.setHint(hint);e.setTextColor(TEXT);e.setHintTextColor(DIM);e.setTextSize(16);e.setSingleLine(true);e.setInputType(password?InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_CLASS_TEXT);return e;}
+              private void shell(String title,String subtitle,boolean tabs){
+                  root=column();root.setBackgroundColor(BG);setContentView(root);
+                  LinearLayout head=column();pad(head,20);head.addView(text(db.setting("studio_name","Ankit Creative Studio"),15,ACCENT,true));
+                  gap(head,5);head.addView(text(title,28,TEXT,true));head.addView(text(subtitle,14,DIM,false));full(root,head);
+                  ScrollView sc=new ScrollView(this);sc.setFillViewport(false);
+                  content=column();content.setPadding(dp(16),dp(2),dp(16),dp(16));sc.addView(content);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+                  if(tabs){nav=row();nav.setPadding(dp(8),dp(10),dp(8),dp(10));nav.setBackgroundColor(0xff17243a);
+                      tab("Create","create",this::showCreate);tab("History","history",this::showHistory);if(user.admin)tab("Admin","admin",this::showAdmin);tab("Account","account",this::showAccount);full(root,nav);}
+              }
+              private void tab(String title,String key,Runnable action){Button b=button(title,current.equals(key),()->{if(!busy)action.run();else message("Please wait for the current export.");});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),0,dp(3),0);nav.addView(b,p);}
+              private boolean authorized(){if(user==null)return false;StudioDb.User refreshed=db.getUser(user.id);if(refreshed==null||!refreshed.enabled){user=null;clearImage();showLogin(false);return false;}user=refreshed;return true;}
+              private void showLogin(boolean setup){
+                  current="login";shell(setup?"Create owner account":"Welcome back",setup?"First launch • private local administrator":"Sign in to this device",false);
+                  LinearLayout c=card(content);c.addView(text(setup?"Super Admin":"Login",21,TEXT,true));gap(c,12);
+                  EditText username=field("Username",false),password=field("Password (minimum 8 characters)",true);full(c,username);full(c,password);gap(c,12);
+                  addButton(c,setup?"Create owner":"Sign in",true,()->{
+                      String name=username.getText().toString(),pass=password.getText().toString();
+                      if(setup){String error=db.createUser(name,pass,true);if(error!=null){message(error);return;}}
+                      user=db.login(name,pass);if(user==null){message("Invalid credentials or account disabled.");return;}
+                      password.setText("");showCreate();
+                  });
+                  if(!setup&&db.enabled("registration"))addButton(c,"Create user account",false,this::showRegistration);
+                  c.addView(text("Accounts and creations stay on this phone. No payment, ads or online AI services.",14,DIM,false));
+              }
+              private void showRegistration(){
+                  shell("Create account","Local user registration",false);LinearLayout c=card(content);
+                  EditText n=field("Username",false),p=field("Password (minimum 8 characters)",true);full(c,n);full(c,p);gap(c,10);
+                  addButton(c,"Register",true,()->{String error=db.createUser(n.getText().toString(),p.getText().toString(),false);if(error!=null){message(error);return;}message("Account created");showLogin(false);});
+                  addButton(c,"Back to login",false,()->showLogin(false));
+              }
+              private void showCreate(){
+                  if(!authorized())return;current="create";shell("Creative workspace","Local photo editor and motion studio",true);
+                  if(!db.enabled("photo")&&!db.enabled("video")){card(content).addView(text("Creation is disabled by the owner.",17,TEXT,true));return;}
+                  LinearLayout canvas=card(content);image=new ImageView(this);image.setBackground(rounded(0xff0c1626,12));image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setContentDescription("Selected photo preview");
+                  canvas.addView(image,new LinearLayout.LayoutParams(-1,dp(240)));
+                  if(preview!=null)image.setImageBitmap(preview);
+                  gap(canvas,12);addButton(canvas,source==null?"Choose a photo":"Replace photo",true,()->{
+                      if(busy)return;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK);
+                  });
+                  LinearLayout settings=card(content);settings.addView(text("Photo adjustments",20,TEXT,true));gap(settings,8);
+                  Spinner modes=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,PhotoTools.FILTERS);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);modes.setAdapter(a);modes.setSelection(filter);
+                  modes.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){filter=pos;refreshPreview();}public void onNothingSelected(AdapterView<?> p){}});
+                  full(settings,modes);settings.addView(text("Brightness",14,DIM,false));SeekBar bright=new SeekBar(this);bright.setMax(160);bright.setProgress((int)exposure+80);full(settings,bright);
+                  settings.addView(text("Contrast",14,DIM,false));SeekBar cont=new SeekBar(this);cont.setMax(100);cont.setProgress((int)((contrast-.5f)*100));full(settings,cont);
+                  bright.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int p,boolean u){exposure=p-80;if(u)refreshPreview();}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});
+                  cont.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int p,boolean u){contrast=.5f+p/100f;if(u)refreshPreview();}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});
+                  addButton(settings,"Rotate 90°",false,()->{rotation=(rotation+90)%360;refreshPreview();});
+                  addButton(settings,"Reset adjustments",false,()->{filter=0;rotation=0;exposure=0;contrast=1;showCreate();refreshPreview();});
+                  LinearLayout prompts=card(content);prompts.addView(text("Prompt-style preset",20,TEXT,true));prompts.addView(text("Local presets only — not generative AI. Try warm, black and white, vintage, cool or vivid.",14,DIM,false));
+                  prompt=field("e.g. warm golden style",false);full(prompts,prompt);gap(prompts,8);addButton(prompts,"Apply preset",false,()->{int found=PhotoTools.promptFilter(prompt.getText().toString());if(found<0){message("Preset not recognized. Try one of the listed styles.");return;}filter=found;modes.setSelection(found);refreshPreview();});
+                  if(db.enabled("photo"))addButton(content,"Save edited photo",true,this::savePhoto);
+                  if(db.enabled("video")){LinearLayout motion=card(content);motion.addView(text("Motion templates",20,TEXT,true));motion.addView(text("Turn your photo into a silent 480 × 480 MP4 using camera motion.",14,DIM,false));gap(motion,8);
+                      addButton(motion,"Slow zoom • 3 seconds",true,()->saveVideo(3,false));
+                      addButton(motion,"Cinematic pan • 5 seconds",false,()->saveVideo(5,true));}
+              }
+              private void refreshPreview(){if(source==null||busy)return;Bitmap next=PhotoTools.edit(source,filter,exposure,contrast,rotation);Bitmap old=preview;preview=next;if(image!=null)image.setImageBitmap(next);if(old!=null&&old!=source)old.recycle();}
+              private void clearImage(){if(image!=null)image.setImageDrawable(null);if(preview!=null&&preview!=source)preview.recycle();if(source!=null)source.recycle();source=null;preview=null;filter=rotation=0;exposure=0;contrast=1;}
+              private File output(String ext){File dir=new File(getFilesDir(),"creations");if(!dir.isDirectory()&&!dir.mkdirs())throw new IllegalStateException("Cannot create output directory");return new File(dir,UUID.randomUUID()+"."+ext);}
+              private void savePhoto(){
+                  if(!authorized()||!db.enabled("photo"))return;if(preview==null){message("Choose a photo first.");return;}if(busy)return;
+                  File f=null;try{f=output("png");try(OutputStream o=new FileOutputStream(f)){if(!preview.compress(Bitmap.CompressFormat.PNG,100,o))throw new IOException("Photo export failed");}db.save(user.id,f.getName(),"image/png",PhotoTools.FILTERS[filter]+" photo");message("Photo saved in History.");showHistory();}catch(Exception e){if(f!=null)f.delete();message("Unable to save photo.");}
+              }
+              private void saveVideo(int seconds,boolean pan){
+                  if(!authorized()||!db.enabled("video"))return;if(preview==null){message("Choose a photo first.");return;}if(busy)return;
+                  final Bitmap copy=preview.copy(Bitmap.Config.ARGB_8888,false);final long uid=user.id;final File f=output("mp4");
+                  busy=true;ProgressDialog d=new ProgressDialog(this);d.setMessage("Rendering motion video…");d.setCancelable(false);d.show();
+                  new Thread(()->{String error=null;try{VideoMaker.create(copy,f,seconds,pan);db.save(uid,f.getName(),"video/mp4",pan?"Cinematic pan":"Slow zoom");}catch(Exception e){f.delete();error=e.getMessage();if(error==null)error="Video rendering failed.";}finally{copy.recycle();}
+                      final String result=error;runOnUiThread(()->{busy=false;if(isFinishing()||isDestroyed())return;d.dismiss();if(result!=null)message(result);else{message("MP4 saved in History.");showHistory();}});}).start();
+              }
+              private void showHistory(){
+                  if(!authorized())return;current="history";shell("Your creations","Saved locally on this device",true);
+                  java.util.ArrayList<StudioDb.Creation> list=db.history(user.id);
+                  if(list.isEmpty()){card(content).addView(text("No creations yet. Save a photo or motion video to see it here.",17,DIM,false));return;}
+                  for(StudioDb.Creation item:list){
+                      File file=new File(new File(getFilesDir(),"creations"),item.filename);
+                      LinearLayout c=card(content);c.addView(text(item.caption,20,TEXT,true));c.addView(text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(new Date(item.created)),13,DIM,false));gap(c,10);
+                      if(item.mime.startsWith("image")&&file.exists()){ImageView thumb=new ImageView(this);BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=3;thumb.setImageBitmap(BitmapFactory.decodeFile(file.getAbsolutePath(),options));thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);c.addView(thumb,new LinearLayout.LayoutParams(-1,dp(140)));}
+                      if(item.mime.startsWith("video"))addButton(c,"Play video",false,()->play(file));
+                      addButton(c,"Export to phone",true,()->{if(!file.exists()){message("File missing.");return;}pendingExport=file;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(item.mime);i.putExtra(Intent.EXTRA_TITLE,"Studio_"+item.filename);startActivityForResult(i,EXPORT);});
+                      addButton(c,"Delete",false,()->new AlertDialog.Builder(this).setTitle("Delete creation?").setMessage("This removes the local studio copy. Exported copies are not affected.").setNegativeButton("Cancel",null).setPositiveButton("Delete",(dialog,which)->{db.remove(user.id,item.id);file.delete();showHistory();}).show());
+                  }
+              }
+              private void play(File file){
+                  if(!file.exists()){message("File missing.");return;}
+                  VideoView v=new VideoView(this);v.setVideoURI(Uri.fromFile(file));MediaController controller=new MediaController(this);v.setMediaController(controller);controller.setAnchorView(v);
+                  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("Video preview").setView(v).setPositiveButton("Close",null).create();dlg.setOnDismissListener(x->v.stopPlayback());dlg.show();v.setOnPreparedListener(p->v.start());v.setOnErrorListener((p,a,b)->{message("Video preview is not supported on this device.");return true;});
+              }
+              private void showAdmin(){
+                  if(!authorized()||!user.admin)return;current="admin";shell("Super Admin","On-device studio controls",true);
+                  LinearLayout branding=card(content);branding.addView(text("Studio branding",20,TEXT,true));EditText name=field("Studio display name",false);name.setText(db.setting("studio_name","Ankit Creative Studio"));full(branding,name);gap(branding,6);
+                  addButton(branding,"Save display name",true,()->{String value=name.getText().toString().trim();if(value.isEmpty()||value.length()>40){message("Enter a name from 1 to 40 characters.");return;}db.set(user.id,"studio_name",value);showAdmin();});
+                  LinearLayout control=card(content);control.addView(text("Feature controls",20,TEXT,true));
+                  toggle(control,"Open user registration","registration");toggle(control,"Enable photo export","photo");toggle(control,"Enable video export","video");
+                  LinearLayout accounts=card(content);accounts.addView(text("User management",20,TEXT,true));
+                  for(StudioDb.User each:db.users(user.id)){gap(accounts,10);accounts.addView(text(each.name+(each.admin?" • Owner":""),16,TEXT,true));accounts.addView(text(each.enabled?"Active":"Blocked",14,DIM,false));if(!each.admin)addButton(accounts,each.enabled?"Block user":"Unblock user",false,()->{db.toggleUser(user.id,each.id,!each.enabled);showAdmin();});}
+              }
+              private void toggle(LinearLayout parent,String title,String key){Switch s=new Switch(this);s.setText(title);s.setTextColor(TEXT);s.setTextSize(16);s.setChecked(db.enabled(key));pad(s,6);full(parent,s);s.setOnCheckedChangeListener((v,on)->{db.set(user.id,key,on?"1":"0");message("Setting saved.");});}
+              private void showAccount(){
+                  if(!authorized())return;current="account";shell("Account","Private local profile",true);LinearLayout c=card(content);c.addView(text(user.name,22,TEXT,true));c.addView(text(user.admin?"Super Admin / Owner":"Studio user",14,DIM,false));gap(c,10);c.addView(text("This app has no coins, subscriptions or ads. Your photos and account data are stored on this device.",15,TEXT,false));gap(c,10);
+                  addButton(c,"Sign out",true,()->{user=null;pendingExport=null;clearImage();showLogin(false);});
+              }
+              @Override protected void onActivityResult(int request,int result,Intent data){
+                  super.onActivityResult(request,result,data);
+                  if(result!=RESULT_OK||data==null||data.getData()==null||!authorized())return;
+                  Uri uri=data.getData();
+                  if(request==PICK){try{Bitmap picked=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),(decoder,info,s)->{
+                      decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);int max=Math.max(info.getSize().getWidth(),info.getSize().getHeight());if(max>1600)decoder.setTargetSize(Math.max(1,info.getSize().getWidth()*1600/max),Math.max(1,info.getSize().getHeight()*1600/max));});
+                      clearImage();source=picked;refreshPreview();showCreate();}catch(Exception e){message("Cannot open this image.");}}
+                  else if(request==EXPORT&&pendingExport!=null){try(InputStream in=new FileInputStream(pendingExport);OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException();byte[] bytes=new byte[65536];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);message("Export complete.");}catch(Exception e){message("Export failed.");}finally{pendingExport=null;}}
+              }
+              @Override public void onBackPressed(){if(busy){message("Please wait for export.");return;}if(user==null){super.onBackPressed();return;}if(!current.equals("create")){showCreate();return;}super.onBackPressed();}
+          }
+          ANKIT_SOURCE_EOF
+          mkdir -p app/src/main/java/in/ankit/creativestudio
+          cat > app/src/main/java/in/ankit/creativestudio/PhotoTools.java <<'ANKIT_SOURCE_EOF'
+          package in.ankit.creativestudio;
+          
+          import android.graphics.*;
+          import java.util.Locale;
+          
+          final class PhotoTools {
+              static final String[] FILTERS={"Natural","Warm","Cool","Mono","Vintage","Vivid"};
+              static Bitmap edit(Bitmap src,int filter,float exposure,float contrast,int rotation) {
+                  Matrix m=new Matrix();m.postRotate(rotation);
+                  Bitmap oriented=rotation==0?src:Bitmap.createBitmap(src,0,0,src.getWidth(),src.getHeight(),m,true);
+                  ColorMatrix base=new ColorMatrix();
+                  if(filter==1)base.set(new float[]{1.08f,0,0,0,8, 0,1.02f,0,0,2, 0,0,.88f,0,-3, 0,0,0,1,0});
+                  else if(filter==2)base.set(new float[]{.92f,0,0,0,0, 0,1.01f,0,0,1, 0,0,1.12f,0,7, 0,0,0,1,0});
+                  else if(filter==3)base.setSaturation(0);
+                  else if(filter==4)base.set(new float[]{.393f,.769f,.189f,0,8, .349f,.686f,.168f,0,3, .272f,.534f,.131f,0,0, 0,0,0,1,0});
+                  else if(filter==5)base.setSaturation(1.45f);
+                  ColorMatrix adjustment=new ColorMatrix(new float[]{contrast,0,0,0,128*(1-contrast)+exposure,0,contrast,0,0,128*(1-contrast)+exposure,0,0,contrast,0,128*(1-contrast)+exposure,0,0,0,1,0});
+                  base.postConcat(adjustment);
+                  Bitmap output=Bitmap.createBitmap(oriented.getWidth(),oriented.getHeight(),Bitmap.Config.ARGB_8888);
+                  Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);p.setColorFilter(new ColorMatrixColorFilter(base));
+                  new Canvas(output).drawBitmap(oriented,0,0,p);
+                  if(oriented!=src)oriented.recycle();
+                  return output;
+              }
+              static int promptFilter(String prompt) {
+                  String s=prompt.toLowerCase(Locale.ROOT);
+                  if(s.contains("black and white")||s.contains("monochrome")||s.contains("grayscale")||s.contains("ब्लैक एंड व्हाइट"))return 3;
+                  if(s.contains("vintage")||s.contains("sepia")||s.contains("retro"))return 4;
+                  if(s.contains("warm")||s.contains("golden")||s.contains("गर्म"))return 1;
+                  if(s.contains("cool")||s.contains("blue tone"))return 2;
+                  if(s.contains("vivid")||s.contains("saturated"))return 5;
+                  if(s.contains("natural")||s.contains("normal"))return 0;
+                  return -1;
+              }
+          }
+          ANKIT_SOURCE_EOF
+          mkdir -p app/src/main/java/in/ankit/creativestudio
+          cat > app/src/main/java/in/ankit/creativestudio/StudioDb.java <<'ANKIT_SOURCE_EOF'
+          package in.ankit.creativestudio;
+          
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.database.Cursor;
+          import android.database.sqlite.SQLiteDatabase;
+          import android.database.sqlite.SQLiteOpenHelper;
+          import android.util.Base64;
+          import java.security.MessageDigest;
+          import java.security.SecureRandom;
+          import java.util.ArrayList;
+          import java.util.Locale;
+          import javax.crypto.SecretKeyFactory;
+          import javax.crypto.spec.PBEKeySpec;
+          
+          final class StudioDb extends SQLiteOpenHelper {
+              static final class User {
+                  final long id; final String name; final boolean admin, enabled;
+                  User(long id, String name, boolean admin, boolean enabled) {
+                      this.id=id; this.name=name; this.admin=admin; this.enabled=enabled;
+                  }
+              }
+              static final class Creation {
+                  final long id; final String filename, mime, caption; final long created;
+                  Creation(long id,String filename,String mime,String caption,long created) {
+                      this.id=id;this.filename=filename;this.mime=mime;this.caption=caption;this.created=created;
+                  }
+              }
+              StudioDb(Context c) { super(c,"studio.db",null,1); }
+              @Override public void onCreate(SQLiteDatabase db) {
+                  db.execSQL("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, password TEXT NOT NULL, admin INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)");
+                  db.execSQL("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)");
+                  db.execSQL("CREATE TABLE creations(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, filename TEXT NOT NULL, mime TEXT NOT NULL, caption TEXT NOT NULL, created INTEGER NOT NULL)");
+                  db.execSQL("INSERT INTO settings VALUES ('registration','1'),('video','1'),('photo','1'),('studio_name','Ankit Creative Studio')");
+              }
+              @Override public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion) { }
+              boolean hasOwner() { try (Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM users WHERE admin=1 LIMIT 1",null)) { return c.moveToFirst(); } }
+              private static byte[] derive(String password,byte[] salt) throws Exception {
+                  PBEKeySpec spec=new PBEKeySpec(password.toCharArray(),salt,210000,256);
+                  try { return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded(); }
+                  finally { spec.clearPassword(); }
+              }
+              String createUser(String rawName,String password,boolean owner) {
+                  String name=rawName.trim();
+                  if (!name.matches("[A-Za-z0-9_.-]{3,32}")) return "Username: 3–32 letters, numbers, dots, underscores or hyphens.";
+                  if (password.length()<8 || password.length()>128) return "Password: 8–128 characters.";
+                  SQLiteDatabase db=getWritableDatabase(); db.beginTransaction();
+                  try {
+                      if (owner && hasOwner()) return "Owner already exists.";
+                      if (!owner && (!hasOwner() || !enabled("registration"))) return "Registration is closed.";
+                      byte[] salt=new byte[16];new SecureRandom().nextBytes(salt);
+                      ContentValues v=new ContentValues();v.put("name",name);v.put("salt",Base64.encodeToString(salt,Base64.NO_WRAP));
+                      v.put("password",Base64.encodeToString(derive(password,salt),Base64.NO_WRAP));v.put("admin",owner?1:0);v.put("enabled",1);
+                      if (db.insertWithOnConflict("users",null,v,SQLiteDatabase.CONFLICT_IGNORE)<0) return "Username already exists.";
+                      db.setTransactionSuccessful();return null;
+                  } catch(Exception e) { return "Account creation failed."; }
+                  finally { db.endTransaction(); }
+              }
+              User login(String name,String password) {
+                  if(password.length()>128)return null;
+                  try(Cursor c=getReadableDatabase().query("users",new String[]{"id","name","salt","password","admin","enabled"},"name=?",new String[]{name.trim()},null,null,null)) {
+                      if (!c.moveToFirst() || c.getInt(5)!=1) return null;
+                      byte[] wanted=Base64.decode(c.getString(3),Base64.NO_WRAP);
+                      byte[] got=derive(password,Base64.decode(c.getString(2),Base64.NO_WRAP));
+                      if (!MessageDigest.isEqual(wanted,got)) return null;
+                      return new User(c.getLong(0),c.getString(1),c.getInt(4)==1,true);
+                  } catch(Exception e) { return null; }
+              }
+              User getUser(long id) {
+                  try(Cursor c=getReadableDatabase().query("users",new String[]{"id","name","admin","enabled"},"id=?",new String[]{String.valueOf(id)},null,null,null)) {
+                      return c.moveToFirst()?new User(c.getLong(0),c.getString(1),c.getInt(2)==1,c.getInt(3)==1):null;
+                  }
+              }
+              ArrayList<User> users(long requester) {
+                  ensureAdmin(requester);
+                  ArrayList<User> rows=new ArrayList<>();
+                  try(Cursor c=getReadableDatabase().rawQuery("SELECT id,name,admin,enabled FROM users ORDER BY id",null)) {
+                      while(c.moveToNext()) rows.add(new User(c.getLong(0),c.getString(1),c.getInt(2)==1,c.getInt(3)==1));
+                  }return rows;
+              }
+              void toggleUser(long requester,long id,boolean on) {
+                  ensureAdmin(requester); ContentValues v=new ContentValues();v.put("enabled",on?1:0);
+                  getWritableDatabase().update("users",v,"id=? AND admin=0",new String[]{String.valueOf(id)});
+              }
+              private void ensureAdmin(long id) {
+                  User u=getUser(id);
+                  if(u==null || !u.enabled || !u.admin) throw new SecurityException("Owner authorization required");
+              }
+              String setting(String key,String fallback) {
+                  try(Cursor c=getReadableDatabase().query("settings",new String[]{"value"},"key=?",new String[]{key},null,null,null)) {return c.moveToFirst()?c.getString(0):fallback;}
+              }
+              boolean enabled(String key) {return "1".equals(setting(key,"0"));}
+              void set(long requester,String key,String value) {
+                  ensureAdmin(requester);
+                  if(!key.equals("registration")&&!key.equals("photo")&&!key.equals("video")&&!key.equals("studio_name")) throw new IllegalArgumentException("Unknown setting");
+                  ContentValues v=new ContentValues();v.put("key",key);v.put("value",value);
+                  getWritableDatabase().insertWithOnConflict("settings",null,v,SQLiteDatabase.CONFLICT_REPLACE);
+              }
+              private void ensureUser(long id) {
+                  User u=getUser(id);
+                  if(u==null||!u.enabled)throw new SecurityException("Account disabled");
+              }
+              void save(long id,String filename,String mime,String caption) {
+                  ensureUser(id);
+                  ContentValues v=new ContentValues();v.put("user_id",id);v.put("filename",filename);v.put("mime",mime);v.put("caption",caption);v.put("created",System.currentTimeMillis());
+                  getWritableDatabase().insertOrThrow("creations",null,v);
+              }
+              ArrayList<Creation> history(long id) {
+                  ensureUser(id);ArrayList<Creation> result=new ArrayList<>();
+                  try(Cursor c=getReadableDatabase().query("creations",new String[]{"id","filename","mime","caption","created"},"user_id=?",new String[]{String.valueOf(id)},null,null,"created DESC")) {
+                      while(c.moveToNext())result.add(new Creation(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getLong(4)));
+                  }return result;
+              }
+              void remove(long user,long item) {
+                  ensureUser(user);getWritableDatabase().delete("creations","id=? AND user_id=?",new String[]{String.valueOf(item),String.valueOf(user)});
+              }
+          }
+          ANKIT_SOURCE_EOF
+          mkdir -p app/src/main/java/in/ankit/creativestudio
+          cat > app/src/main/java/in/ankit/creativestudio/VideoMaker.java <<'ANKIT_SOURCE_EOF'
+          package in.ankit.creativestudio;
+          
+          import android.graphics.*;
+          import android.media.*;
+          import java.io.File;
+          import java.nio.ByteBuffer;
+          
+          final class VideoMaker {
+              private static final int SIZE=480, FPS=24;
+              static void create(Bitmap photo,File output,int seconds,boolean pan) throws Exception {
+                  MediaCodecInfo chosen=null;int color=0;
+                  for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
+                      if(!info.isEncoder())continue;
+                      try {
+                          MediaCodecInfo.CodecCapabilities caps=info.getCapabilitiesForType("video/avc");
+                          if(!caps.getVideoCapabilities().isSizeSupported(SIZE,SIZE))continue;
+                          for(int f:caps.colorFormats)if(f==MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar||f==MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar){chosen=info;color=f;break;}
+                      }catch(IllegalArgumentException ignored){}
+                      if(chosen!=null)break;
+                  }
+                  if(chosen==null)throw new IllegalStateException("No supported H.264 YUV encoder on this device.");
+                  MediaCodec encoder=null;MediaMuxer muxer=null;Bitmap frame=null;boolean started=false;
+                  try {
+                      MediaFormat fmt=MediaFormat.createVideoFormat("video/avc",SIZE,SIZE);
+                      fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,color);fmt.setInteger(MediaFormat.KEY_BIT_RATE,1800000);
+                      fmt.setInteger(MediaFormat.KEY_FRAME_RATE,FPS);fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
+                      encoder=MediaCodec.createByCodecName(chosen.getName());encoder.configure(fmt,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);encoder.start();
+                      muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                      frame=Bitmap.createBitmap(SIZE,SIZE,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(frame);
+                      Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+                      int[] pixels=new int[SIZE*SIZE];byte[] yuv=new byte[SIZE*SIZE*3/2];
+                      MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+                      int frames=seconds*FPS,index=0,track=-1;boolean inputDone=false,outputDone=false;
+                      long lastActive=android.os.SystemClock.elapsedRealtime();
+                      while(!outputDone) {
+                          if(android.os.SystemClock.elapsedRealtime()-lastActive>15000)throw new IllegalStateException("Video encoder timed out.");
+                          if(!inputDone){
+                              int n=encoder.dequeueInputBuffer(10000);
+                              if(n>=0){
+                                  ByteBuffer input=encoder.getInputBuffer(n);if(input==null)throw new IllegalStateException("Encoder buffer unavailable.");input.clear();
+                                  if(index==frames){encoder.queueInputBuffer(n,0,0,(long)index*1000000/FPS,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true;}
+                                  else {
+                                      float t=index/(float)Math.max(1,frames-1);float eased=t*t*(3-2*t);
+                                      float scale=Math.max(SIZE/(float)photo.getWidth(),SIZE/(float)photo.getHeight())*(pan?1.18f:1+eased*.22f);
+                                      float w=photo.getWidth()*scale,h=photo.getHeight()*scale;
+                                      float left=(SIZE-w)/2+(pan?((w-SIZE)*.35f*(2*eased-1)):0),top=(SIZE-h)/2;
+                                      canvas.drawColor(Color.BLACK);canvas.drawBitmap(photo,null,new RectF(left,top,left+w,top+h),paint);
+                                      frame.getPixels(pixels,0,SIZE,0,0,SIZE,SIZE);convert(pixels,yuv,color);
+                                      if(input.remaining()<yuv.length)throw new IllegalStateException("Encoder buffer too small.");
+                                      input.put(yuv);encoder.queueInputBuffer(n,0,yuv.length,(long)index*1000000/FPS,0);index++;
+                                  }
+                                  lastActive=android.os.SystemClock.elapsedRealtime();
+                              }
+                          }
+                          int n=encoder.dequeueOutputBuffer(info,10000);
+                          if(n==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
+                              if(started)throw new IllegalStateException("Unexpected encoder format change.");
+                              track=muxer.addTrack(encoder.getOutputFormat());muxer.start();started=true;lastActive=android.os.SystemClock.elapsedRealtime();
+                          } else if(n>=0){
+                              ByteBuffer data=encoder.getOutputBuffer(n);
+                              try{
+                                  if((info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)!=0)info.size=0;
+                                  if(info.size>0){if(!started||data==null)throw new IllegalStateException("Unexpected video data.");data.position(info.offset);data.limit(info.offset+info.size);muxer.writeSampleData(track,data,info);}
+                                  outputDone=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                              }finally{encoder.releaseOutputBuffer(n,false);}
+                              lastActive=android.os.SystemClock.elapsedRealtime();
+                          }
+                      }
+                      if(!started)throw new IllegalStateException("Video file was not created.");
+                      muxer.stop();started=false;
+                  } finally {
+                      if(frame!=null)frame.recycle();
+                      if(encoder!=null){try{encoder.stop();}catch(Exception ignored){}encoder.release();}
+                      if(muxer!=null){if(started)try{muxer.stop();}catch(Exception ignored){}muxer.release();}
+                  }
+              }
+              private static int clamp(int n){return Math.max(0,Math.min(255,n));}
+              private static void convert(int[] pixels,byte[] result,int format){
+                  int area=SIZE*SIZE;boolean planar=format==MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
+                  for(int y=0;y<SIZE;y++)for(int x=0;x<SIZE;x++){
+                      int idx=y*SIZE+x,p=pixels[idx],r=(p>>16)&255,g=(p>>8)&255,b=p&255;
+                      result[idx]=(byte)clamp(((66*r+129*g+25*b+128)>>8)+16);
+                      if((x&1)==0&&(y&1)==0){
+                          int u=clamp(((-38*r-74*g+112*b+128)>>8)+128),v=clamp(((112*r-94*g-18*b+128)>>8)+128);
+                          int pos=(y/2)*(SIZE/2)+x/2;
+                          if(planar){result[area+pos]=(byte)u;result[area+area/4+pos]=(byte)v;}
+                          else {result[area+2*pos]=(byte)u;result[area+2*pos+1]=(byte)v;}
+                      }
+                  }
+              }
+          }
+          ANKIT_SOURCE_EOF
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/app_icon.xml <<'ANKIT_SOURCE_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#101B2E" android:pathData="M0,0 L108,0 L108,108 L0,108 Z"/>
+              <path android:fillColor="#68E1D2" android:pathData="M54,15 L65,43 L93,54 L65,65 L54,93 L43,65 L15,54 L43,43 Z"/>
+              <path android:fillColor="#F9F4E7" android:pathData="M81,15 L84,25 L94,28 L84,31 L81,41 L78,31 L68,28 L78,25 Z"/>
+          </vector>
+          ANKIT_SOURCE_EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'ANKIT_SOURCE_EOF'
+          <resources>
+              <string name="app_name">Ankit Creative Studio</string>
+              <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:statusBarColor">#101B2E</item>
+                  <item name="android:navigationBarColor">#101B2E</item>
+                  <item name="android:windowBackground">#101B2E</item>
+                  <item name="android:colorAccent">#68E1D2</item>
+              </style>
+          </resources>
+          ANKIT_SOURCE_EOF
+          cat > build.gradle <<'ANKIT_SOURCE_EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          ANKIT_SOURCE_EOF
+          cat > gradle.properties <<'ANKIT_SOURCE_EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=false
+          ANKIT_SOURCE_EOF
+          cat > settings.gradle <<'ANKIT_SOURCE_EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "AnkitCreativeStudio"
+          include ':app'
+          ANKIT_SOURCE_EOF
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnkitCreativeStudio-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
